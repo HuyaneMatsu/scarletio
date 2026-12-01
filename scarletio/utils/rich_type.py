@@ -3,6 +3,7 @@ __all__ = (
     'RICH_TYPE_FEATURE_FLAG_REPRESENTATION', 'RichAttributeErrorBaseType', 'RichType'
 )
 
+from types import FunctionType
 
 ATTRIBUTE_ERROR_HAS_RICH_SLOTS = hasattr(AttributeError, 'obj') and hasattr(AttributeError, 'name')
 AttributeErrorBase = AttributeError
@@ -54,41 +55,90 @@ def rich_getattr(self, attribute_name):
     raise AttributeError(self, attribute_name)
 
 
+RECURSIVE_EQ = {*()}
+
+
 def rich_eq(self, other):
     self_type = type(self)
     if self_type is not type(other):
         return NotImplemented
     
-    slot_descriptors = self_type.__slot_descriptors__
-    if (slot_descriptors is not None):
-        for slot_descriptor in slot_descriptors:
-            if slot_descriptor.__get__(self, self_type) != slot_descriptor.__get__(other, self_type):
-                return False
+    key = id(self), id(other)
+    if key in RECURSIVE_EQ:
+        return True
+    
+    RECURSIVE_EQ.add(key)
+    try:
+        slot_descriptors = self_type.__slot_descriptors__
+        if (slot_descriptors is not None):
+            for slot_descriptor in slot_descriptors:
+                if (slot_descriptor.__get__(self, self_type) != slot_descriptor.__get__(other, self_type)):
+                    return False
+    finally:
+        RECURSIVE_EQ.discard(key)
     
     return True
 
 
-def rich_repr(self):
+RECURSIVE_REPR = {*()}
+
+
+def _produce_rich_repr(self):
+    yield '<'
     self_type = type(self)
-    parts = ['<', self_type.__name__]
-    
-    field_added = False
+    yield self_type.__name__
     
     slot_descriptors = self_type.__slot_descriptors__
-    if (slot_descriptors is not None):
-        for slot_descriptor in slot_descriptors:
-            if field_added:
-                parts.append(',')
-            else:
-                field_added = True
-            
-            parts.append(' ')
-            parts.append(slot_descriptor.__name__)
-            parts.append(' = ')
-            parts.append(repr(slot_descriptor.__get__(self, self_type)))
+    while True:
+        
+        if (slot_descriptors is None):
+            break
+        
+        self_id = id(self)
+        if self_id in RECURSIVE_REPR:
+            yield ' ...'
+            break
     
-    parts.append('>')
-    return ''.join(parts)
+        RECURSIVE_REPR.add(self_id)
+        try:
+            field_added = False
+            for slot_descriptor in slot_descriptors:
+                if field_added:
+                    yield ','
+                else:
+                    field_added = True
+                
+                yield ' '
+                yield slot_descriptor.__name__
+                yield ' = '
+                
+                value = slot_descriptor.__get__(self, self_type)
+                value_type = type(value)
+                
+                if isinstance(value_type, RichType):
+                    if value_type.__repr__ is rich_repr:
+                        yield from _produce_rich_repr(value)
+                    else:
+                        yield repr(value)
+                
+                # If type of value is a function, we just forward it's name.
+                elif value_type is FunctionType:
+                    yield value.__name__
+                
+                else:
+                    yield repr(value)
+        finally:
+            RECURSIVE_REPR.discard(self_id)
+        break
+    
+    yield '>'
+
+
+def rich_repr(self):
+    return ''.join([*_produce_rich_repr(self)])
+
+
+RECURSIVE_HASH = {*()}
 
 
 def rich_hash(self):
@@ -96,39 +146,51 @@ def rich_hash(self):
     hash_value = 0
     
     slot_descriptors = self_type.__slot_descriptors__
-    if (slot_descriptors is not None):
-        for shift, slot_descriptor in enumerate(slot_descriptors):
-            slot_value = slot_descriptor.__get__(self, self_type)
-            try:
-                slot_hash_value = hash(slot_value)
-            except BaseException as exception:
-                # Must have the
-                if type(exception) is not TypeError:
-                    raise
+    while True:
+        if (slot_descriptors is None):
+            break
+        
+        self_id = id(self)
+        if self_id in RECURSIVE_HASH:
+            break
+        
+        RECURSIVE_HASH.add(self_id)
+        try:
+            for shift, slot_descriptor in enumerate(slot_descriptors):
+                slot_value = slot_descriptor.__get__(self, self_type)
+                try:
+                    slot_hash_value = hash(slot_value)
+                except BaseException as exception:
+                    # Must have the
+                    if type(exception) is not TypeError:
+                        raise
+                    
+                    # Must contain only this frame.
+                    if exception.__traceback__.tb_next is not None:
+                        raise
+                    
+                    # MUst have the correct parameters
+                    exception_parameters = exception.args
+                    if len(exception_parameters) != 1:
+                        raise
+                    
+                    maybe_exception_message = exception_parameters[0]
+                    if type(maybe_exception_message) is not str:
+                        raise
+                    
+                    if not maybe_exception_message.startswith('unhashable type: '):
+                        raise
+                    
+                    # Looks good.
+                    slot_hash_value = object.__hash__(slot_value)
                 
-                # Must contain only this frame.
-                if exception.__traceback__.tb_next is not None:
-                    raise
+                # Rotate the hash value by shift
+                slot_hash_value = (slot_hash_value >> (64 - shift)) | ((slot_hash_value << shift) & ((1 << 64) - 1))
                 
-                # MUst have the correct parameters
-                exception_parameters = exception.args
-                if len(exception_parameters) != 1:
-                    raise
-                
-                maybe_exception_message = exception_parameters[0]
-                if type(maybe_exception_message) is not str:
-                    raise
-                
-                if not maybe_exception_message.startswith('unhashable type: '):
-                    raise
-                
-                # Looks good.
-                slot_hash_value = object.__hash__(slot_value)
-            
-            # Rotate the hash value by shift
-            slot_hash_value = (slot_hash_value >> (64 - shift)) | ((slot_hash_value << shift) & ((1 << 64) - 1))
-            
-            hash_value ^= slot_hash_value
+                hash_value ^= slot_hash_value
+        finally:
+            RECURSIVE_HASH.discard(self_id)
+        break
     
     return hash_value
 

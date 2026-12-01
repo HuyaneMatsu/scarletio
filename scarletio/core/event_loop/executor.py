@@ -485,8 +485,8 @@ class ExecutorThread(Thread):
         index = 0
         limit = len(results)
         while index < limit:
-            future = results[index]
-            if future.is_done():
+            element = results[index]
+            if element.future.is_done():
                 del results[index]
                 limit -= 1
             else:
@@ -808,7 +808,9 @@ class ClaimedExecutor:
         executor._shrink_queue()
         
         results = executor.queue._results
-        if results:
+        if not results:
+            self.parent._claim_ended(executor)
+        else:
             callback = _ClaimEndedCallback(self.parent, executor)
             for element in results:
                 future = element.future
@@ -816,8 +818,6 @@ class ClaimedExecutor:
                     continue
                 
                 future.add_done_callback(callback)
-        else:
-            self.parent._claim_ended(executor)
         
         self.executor = None
     

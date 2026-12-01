@@ -1,3 +1,8 @@
+# 1.0.102 *\[2025-12-01\]*
+
+- Fix `ExecutorThread._shrink_queue` failed with `AttributeError`.
+- Fix `Handle` recursion in `RichType`'s auto `repr`, `eq` and `hash`.
+
 # 1.0.101 *\[2025-10-21\]*
 
 - Add exclusion of specific environment from resolve configuration loading.
